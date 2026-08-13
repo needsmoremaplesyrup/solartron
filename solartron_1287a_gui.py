@@ -1,14 +1,83 @@
+"""
+Solartron 1287A - GPIB Comms, DVM Read, Potentiostat/Galvanostat & Live Graph
+===============================================================================
+
+Comms + DVM reading confirmed working on real hardware. This version adds
+back potentiostat/galvanostat mode + DC bias control, and a live time-series
+graph of whatever two parameters are selected in the DVM section - so you
+can watch voltage/current respond in real time while manually adjusting
+bias, before automating a full CV sweep.
+
+CV segment/sweep automation (SW1, VA-VD, etc.) is intentionally still left
+out - that's the next increment once bias control + graphing are confirmed.
+
+Requirements:
+    pip install pyvisa
+    pip install matplotlib   (optional - graph is skipped if not installed)
+    A VISA backend (NI-VISA, or pyvisa-py + a GPIB driver like linux-gpib
+    or a GPIB-USB adapter's own backend)
+
+Command reference: SI1287 User Guide, Chapter 4, Section 6 (Remote Commands).
+Commands used here (see manual section noted inline):
+    BK4     - Initialize (returns to default state, clears history file) (6.20)
+    BK2     - Self-test (6.20)
+    ?TS     - Self-test result (6.22)
+    ?VN     - Software version query (used as a basic "are you there" check) (6.24)
+    BY0/BY1 - Standby state: Full / Half (6.2)
+    PW0/PW1 - Polarization OFF / ON (6.3)
+    PX.. / PY.. - Output parameter selection (what DVM reports) (6.17)
+    RG0     - DVM input range: autorange (6.16)
+    TR0/TR1 - Measurement trigger: single / continuous (6.16)
+    AV0/AV1 - Averaging off / on (6.16)
+    RU0/RU1 - DVM halt / run (6.16)
+    GP0-4   - GPIB output mode (GP2 = short ASCII, no time - used here) (6.19)
+    OT0     - GPIB output terminator = CR LF (6.19)
+    OS0     - GPIB output separator = comma (6.19)
+    PO0/PO1 - Potentiostat / Galvanostat mode (6.1)
+    PVF/PCF - DC potential (V) / DC current (A) setpoint (6.1)
+    ON0/ON1 - Pol V/I mode / Rest V/I mode (6.3)
+    RR0-RR8 - Standard resistor / current range selection (6.5)
+
+IMPORTANT SAFETY NOTE:
+    This script defaults to PW0 (polarization OFF) and BY1 (half standby)
+    on connect, so it will NOT apply any voltage/current to a connected
+    cell. Polarization is a manual, deliberate action - review the
+    command sequence yourself before ever enabling it with a real cell
+    connected. A confirmation dialog is required before PW1.
+
+Everything sent and received over GPIB is echoed to the on-screen log so
+you can compare actual instrument behavior against the manual while
+debugging.
+
+Threading note: connect() and list_resources() both run their actual VISA
+calls on background threads (see _connect_worker / _list_resources_worker)
+and only touch Tkinter widgets via root.after(). This matters because
+open_resource() and write()/read() are blocking calls - running them
+directly on the GUI thread is what causes the whole window to freeze if
+a call hangs (bad address, cable issue, wrong backend, etc).
+"""
+
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, filedialog
 import threading
 import queue
 import time
 import datetime
+import csv
 
 try:
     import pyvisa
 except ImportError:
     pyvisa = None
+
+try:
+    import matplotlib
+    matplotlib.use("TkAgg")
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    HAVE_MPL = True
+except ImportError:
+    HAVE_MPL = False
 
 
 # Output parameter codes, from Section 6.17 (PX/PY - Output Parameter Selection)
@@ -27,6 +96,19 @@ PARAM_CODES = {
     "DVM Zero (nulling)": 11,
 }
 
+# Standard resistor / current range codes, Section 6.5
+CURRENT_RANGES = {
+    "Auto-range": 0,
+    "0.1 ohm (2A FS)": 1,
+    "1 ohm (200mA FS)": 2,
+    "10 ohm (20mA FS)": 3,
+    "100 ohm (2mA FS)": 4,
+    "1k ohm (200uA FS)": 5,
+    "10k ohm (20uA FS)": 6,
+    "100k ohm (2uA FS)": 7,
+    "1M ohm (200nA FS)": 8,
+}
+
 
 class SolartronApp:
     def __init__(self, root):
@@ -41,6 +123,10 @@ class SolartronApp:
         self.poll_thread = None
         self.poll_stop = threading.Event()
         self.log_queue = queue.Queue()
+
+        # Live graph data: list of (elapsed_s, par1, par2), reset each time DVM starts
+        self.graph_data = []
+        self.graph_start_time = None
 
         self._build_ui()
         self._poll_log_queue()
@@ -98,6 +184,37 @@ class SolartronApp:
         ttk.Button(ctrl_frame, text="Polarization OFF (PW0)",
                    command=self.cmd_polarization_off).grid(row=1, column=3, **pad)
 
+        # --- Mode & bias frame ---
+        mode_frame = ttk.LabelFrame(self.root, text="Potentiostat / Galvanostat & DC Bias")
+        mode_frame.pack(fill="x", **pad)
+
+        self.mode_var = tk.StringVar(value="potentiostat")
+        ttk.Radiobutton(mode_frame, text="Potentiostat (PO0)", variable=self.mode_var,
+                         value="potentiostat", command=self.cmd_set_mode).grid(row=0, column=0, **pad)
+        ttk.Radiobutton(mode_frame, text="Galvanostat (PO1)", variable=self.mode_var,
+                         value="galvanostat", command=self.cmd_set_mode).grid(row=0, column=1, **pad)
+
+        ttk.Label(mode_frame, text="Current range:").grid(row=0, column=2, sticky="w", **pad)
+        self.range_var = tk.StringVar(value="Auto-range")
+        ttk.Combobox(mode_frame, textvariable=self.range_var, values=list(CURRENT_RANGES.keys()),
+                     width=18, state="readonly").grid(row=0, column=3, **pad)
+        ttk.Button(mode_frame, text="Apply Range (RR)", command=self.cmd_set_range).grid(
+            row=0, column=4, **pad
+        )
+
+        ttk.Label(mode_frame, text="Bias setpoint (V or A):").grid(row=1, column=0, sticky="w", **pad)
+        self.bias_var = tk.DoubleVar(value=0.0)
+        ttk.Entry(mode_frame, textvariable=self.bias_var, width=10).grid(row=1, column=1, **pad)
+        ttk.Button(mode_frame, text="Apply Bias (PV/PC)", command=self.cmd_apply_bias).grid(
+            row=1, column=2, **pad
+        )
+        ttk.Button(mode_frame, text="Rest mode (ON1)", command=lambda: self.write("ON1")).grid(
+            row=1, column=3, **pad
+        )
+        ttk.Button(mode_frame, text="Pol V/I mode (ON0)", command=lambda: self.write("ON0")).grid(
+            row=1, column=4, **pad
+        )
+
         # --- DVM frame ---
         dvm_frame = ttk.LabelFrame(self.root, text="DVM Live Read")
         dvm_frame.pack(fill="x", **pad)
@@ -134,6 +251,40 @@ class SolartronApp:
         ttk.Label(dvm_frame, textvariable=self.reading_var, font=("Consolas", 14)).grid(
             row=2, column=2, columnspan=2, sticky="w", **pad
         )
+
+        # --- Live graph frame ---
+        # Plots whatever PX/PY are selected above, over time, while DVM is running.
+        # Data accumulates in self.graph_data from the same poll loop that drives
+        # the numeric reading - no separate polling, so it stays consistent with
+        # whatever's already confirmed working there.
+        graph_frame = ttk.LabelFrame(self.root, text="Live Graph")
+        graph_frame.pack(fill="both", expand=False, **pad)
+
+        graph_ctrl = ttk.Frame(graph_frame)
+        graph_ctrl.pack(fill="x")
+        ttk.Button(graph_ctrl, text="Clear Graph", command=self.clear_graph).pack(
+            side="left", **pad
+        )
+        ttk.Button(graph_ctrl, text="Export Graph Data (CSV)", command=self.export_graph_csv).pack(
+            side="left", **pad
+        )
+        self.graph_mode_var = tk.StringVar(value="Both vs time")
+        ttk.Combobox(graph_ctrl, textvariable=self.graph_mode_var,
+                     values=["Both vs time", "Par2 vs Par1 (e.g. I vs V)"],
+                     width=24, state="readonly").pack(side="left", **pad)
+
+        if HAVE_MPL:
+            self.fig = Figure(figsize=(7, 3), dpi=100)
+            self.ax = self.fig.add_subplot(111)
+            self.line1, = self.ax.plot([], [], "-", markersize=2, label="Par1")
+            self.line2, = self.ax.plot([], [], "-", markersize=2, label="Par2")
+            self.ax.legend(loc="upper right", fontsize=8)
+            self.canvas = FigureCanvasTkAgg(self.fig, master=graph_frame)
+            self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        else:
+            ttk.Label(graph_frame,
+                      text="matplotlib not installed - run 'pip install matplotlib' for live plotting.\n"
+                           "Data is still being logged and can be exported to CSV.").pack(**pad)
 
         # --- Raw command frame (debugging) - kept front-and-center, not tabbed away ---
         raw_frame = ttk.LabelFrame(self.root, text="Raw Command (debug)")
@@ -336,6 +487,30 @@ class SolartronApp:
         self.write("PW0")
         self.polarization_var.set("OFF")
 
+    # ------------------------------------------------- Mode / bias commands
+
+    def cmd_set_mode(self):
+        # PO0 = potentiostat, PO1 = galvanostat (6.1)
+        code = "0" if self.mode_var.get() == "potentiostat" else "1"
+        self.write(f"PO{code}")
+
+    def cmd_set_range(self):
+        code = CURRENT_RANGES[self.range_var.get()]
+        self.write(f"RR{code}")  # standard resistor / range selection (6.5)
+
+    def cmd_apply_bias(self):
+        value = self.bias_var.get()
+        if self.mode_var.get() == "potentiostat":
+            if not (-14.5 <= value <= 14.5):
+                messagebox.showwarning("Out of range", "Potentiostat voltage must be -14.5 to +14.5 V.")
+                return
+            self.write(f"PV{value}")  # DC potential setpoint (6.1)
+        else:
+            if not (-2 <= value <= 2):
+                messagebox.showwarning("Out of range", "Galvanostat current must be -2 to +2 A.")
+                return
+            self.write(f"PC{value}")  # DC current setpoint (6.1)
+
     def send_raw(self):
         cmd = self.raw_cmd_var.get().strip()
         if cmd:
@@ -367,6 +542,16 @@ class SolartronApp:
         self.write("TR1" if continuous else "TR0")
 
         self.write("RU1")  # DVM run
+
+        # Reset graph data for this run
+        self.graph_data = []
+        self.graph_start_time = time.time()
+        if HAVE_MPL:
+            self.line1.set_data([], [])
+            self.line2.set_data([], [])
+            self.ax.set_xlabel("Elapsed time (s)")
+            self.ax.set_ylabel("Value")
+            self.canvas.draw_idle()
 
         self.poll_stop.clear()
         self.poll_thread = threading.Thread(target=self._dvm_poll_loop, args=(continuous,), daemon=True)
@@ -413,9 +598,70 @@ class SolartronApp:
         if len(parts) >= 2:
             text = f"Par1 ({self.px_var.get().split(' ')[0]}): {parts[0]}      " \
                    f"Par2 ({self.py_var.get().split(' ')[0]}): {parts[1]}"
+            try:
+                p1, p2 = float(parts[0]), float(parts[1])
+                elapsed = time.time() - self.graph_start_time
+                self.graph_data.append((elapsed, p1, p2))
+                self.root.after(0, self._update_graph)
+            except ValueError:
+                pass  # not numeric (e.g. an echoed status string) - skip plotting it
         else:
             text = f"Raw: {raw_line.strip()}"
         self.root.after(0, lambda: self.reading_var.set(text))
+
+    # ------------------------------------------------------------ Graph
+
+    def _update_graph(self):
+        if not HAVE_MPL or not self.graph_data:
+            return
+        mode = self.graph_mode_var.get()
+        if mode == "Both vs time":
+            xs = [d[0] for d in self.graph_data]
+            y1 = [d[1] for d in self.graph_data]
+            y2 = [d[2] for d in self.graph_data]
+            self.line1.set_data(xs, y1)
+            self.line2.set_data(xs, y2)
+            self.line1.set_label(self.px_var.get().split(" ")[0])
+            self.line2.set_label(self.py_var.get().split(" ")[0])
+            self.ax.set_xlabel("Elapsed time (s)")
+            self.ax.set_ylabel("Value")
+        else:
+            # Par2 vs Par1 - e.g. current vs voltage
+            x1 = [d[1] for d in self.graph_data]
+            y2 = [d[2] for d in self.graph_data]
+            self.line1.set_data(x1, y2)
+            self.line2.set_data([], [])  # second line unused in this mode
+            self.line1.set_label(f"{self.py_var.get().split(' ')[0]} vs {self.px_var.get().split(' ')[0]}")
+            self.ax.set_xlabel(self.px_var.get().split(" ")[0])
+            self.ax.set_ylabel(self.py_var.get().split(" ")[0])
+
+        self.ax.legend(loc="upper right", fontsize=8)
+        self.ax.relim()
+        self.ax.autoscale_view()
+        self.canvas.draw_idle()
+
+    def clear_graph(self):
+        self.graph_data = []
+        self.graph_start_time = time.time()
+        if HAVE_MPL:
+            self.line1.set_data([], [])
+            self.line2.set_data([], [])
+            self.canvas.draw_idle()
+        self._log("Graph cleared.")
+
+    def export_graph_csv(self):
+        if not self.graph_data:
+            messagebox.showinfo("No data", "No graph data captured yet.")
+            return
+        path = filedialog.asksaveasfilename(defaultextension=".csv",
+                                             filetypes=[("CSV files", "*.csv")])
+        if not path:
+            return
+        with open(path, "w", newline="") as fp:
+            writer = csv.writer(fp)
+            writer.writerow(["elapsed_s", self.px_var.get(), self.py_var.get()])
+            writer.writerows(self.graph_data)
+        self._log(f"Exported {len(self.graph_data)} points to {path}")
 
     def on_close(self):
         self.stop_dvm()
