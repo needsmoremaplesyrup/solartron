@@ -1,62 +1,3 @@
-"""
-Solartron 1287A - GPIB Comms, DVM Read, Potentiostat/Galvanostat & Live Graph
-===============================================================================
-
-Comms + DVM reading confirmed working on real hardware. This version adds
-back potentiostat/galvanostat mode + DC bias control, and a live time-series
-graph of whatever two parameters are selected in the DVM section - so you
-can watch voltage/current respond in real time while manually adjusting
-bias, before automating a full CV sweep.
-
-CV segment/sweep automation (SW1, VA-VD, etc.) is intentionally still left
-out - that's the next increment once bias control + graphing are confirmed.
-
-Requirements:
-    pip install pyvisa
-    pip install matplotlib   (optional - graph is skipped if not installed)
-    A VISA backend (NI-VISA, or pyvisa-py + a GPIB driver like linux-gpib
-    or a GPIB-USB adapter's own backend)
-
-Command reference: SI1287 User Guide, Chapter 4, Section 6 (Remote Commands).
-Commands used here (see manual section noted inline):
-    BK4     - Initialize (returns to default state, clears history file) (6.20)
-    BK2     - Self-test (6.20)
-    ?TS     - Self-test result (6.22)
-    ?VN     - Software version query (used as a basic "are you there" check) (6.24)
-    BY0/BY1 - Standby state: Full / Half (6.2)
-    PW0/PW1 - Polarization OFF / ON (6.3)
-    PX.. / PY.. - Output parameter selection (what DVM reports) (6.17)
-    RG0     - DVM input range: autorange (6.16)
-    TR0/TR1 - Measurement trigger: single / continuous (6.16)
-    AV0/AV1 - Averaging off / on (6.16)
-    RU0/RU1 - DVM halt / run (6.16)
-    GP0-4   - GPIB output mode (GP2 = short ASCII, no time - used here) (6.19)
-    OT0     - GPIB output terminator = CR LF (6.19)
-    OS0     - GPIB output separator = comma (6.19)
-    PO0/PO1 - Potentiostat / Galvanostat mode (6.1)
-    PVF/PCF - DC potential (V) / DC current (A) setpoint (6.1)
-    ON0/ON1 - Pol V/I mode / Rest V/I mode (6.3)
-    RR0-RR8 - Standard resistor / current range selection (6.5)
-
-IMPORTANT SAFETY NOTE:
-    This script defaults to PW0 (polarization OFF) and BY1 (half standby)
-    on connect, so it will NOT apply any voltage/current to a connected
-    cell. Polarization is a manual, deliberate action - review the
-    command sequence yourself before ever enabling it with a real cell
-    connected. A confirmation dialog is required before PW1.
-
-Everything sent and received over GPIB is echoed to the on-screen log so
-you can compare actual instrument behavior against the manual while
-debugging.
-
-Threading note: connect() and list_resources() both run their actual VISA
-calls on background threads (see _connect_worker / _list_resources_worker)
-and only touch Tkinter widgets via root.after(). This matters because
-open_resource() and write()/read() are blocking calls - running them
-directly on the GUI thread is what causes the whole window to freeze if
-a call hangs (bad address, cable issue, wrong backend, etc).
-"""
-
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import threading
@@ -80,7 +21,6 @@ except ImportError:
     HAVE_MPL = False
 
 
-# Output parameter codes, from Section 6.17 (PX/PY - Output Parameter Selection)
 PARAM_CODES = {
     "CE (Counter electrode)": 0,
     "RE1 (Reference electrode 1)": 1,
@@ -96,7 +36,6 @@ PARAM_CODES = {
     "DVM Zero (nulling)": 11,
 }
 
-# Standard resistor / current range codes, Section 6.5
 CURRENT_RANGES = {
     "Auto-range": 0,
     "0.1 ohm (2A FS)": 1,
@@ -113,8 +52,8 @@ CURRENT_RANGES = {
 class SolartronApp:
     def __init__(self, root):
         self.root = root
-        self.root.title("Solartron 1287A - Comms & DVM (dev build)")
-        self.root.geometry("860x640")
+        self.root.title("Solartron 1287A - Comms & DVM")
+        self.root.geometry("1920x1080")
 
         self.rm = None
         self.inst = None
@@ -124,7 +63,6 @@ class SolartronApp:
         self.poll_stop = threading.Event()
         self.log_queue = queue.Queue()
 
-        # Live graph data: list of (elapsed_s, par1, par2), reset each time DVM starts
         self.graph_data = []
         self.graph_start_time = None
 
@@ -144,7 +82,7 @@ class SolartronApp:
         conn_frame.pack(fill="x", **pad)
 
         ttk.Label(conn_frame, text="VISA Resource:").grid(row=0, column=0, sticky="w", **pad)
-        self.resource_var = tk.StringVar(value="GPIB0::5::INSTR")
+        self.resource_var = tk.StringVar(value="GPIB0::6::INSTR")
         ttk.Entry(conn_frame, textvariable=self.resource_var, width=30).grid(
             row=0, column=1, sticky="w", **pad
         )
@@ -473,15 +411,8 @@ class SolartronApp:
         self.query("?VN")  # Software version (6.24)
 
     def cmd_polarization_on(self):
-        confirm = messagebox.askyesno(
-            "Confirm Polarization ON",
-            "This will send PW1, enabling polarization output to the cell.\n\n"
-            "Make sure a cell is properly connected and you understand the "
-            "consequences before proceeding.\n\nContinue?"
-        )
-        if confirm:
-            self.write("PW1")
-            self.polarization_var.set("ON")
+        self.write("PW1")
+        self.polarization_var.set("ON")
 
     def cmd_polarization_off(self):
         self.write("PW0")
@@ -521,7 +452,7 @@ class SolartronApp:
         if cmd:
             self.query(cmd)
 
-    # ----------------------------------------------------------- DVM Poll
+    #DVM Poll
 
     def start_dvm(self):
         if not self.connected:
