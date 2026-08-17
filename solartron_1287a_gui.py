@@ -49,11 +49,28 @@ CURRENT_RANGES = {
 }
 
 
+SENSITIVITY_RANGES = {
+    "1e-000": 0,
+    "1e-001": 1,
+    "1e-002": 2,
+    "1e-003": 3,
+    "1e-004": 4,
+    "1e-005": 5,
+    "1e-006": 6,
+    "1e-007": 7,
+    "AutoSens": 8,
+}
 class SolartronApp:
     def __init__(self, root):
         self.root = root
         self.root.title("Solartron 1287A - Comms & DVM")
         self.root.geometry("1920x1080")
+        self.tabControl = ttk.Notebook(root)
+        self.tabControl.pack(expand=True,fill="both", padx=10,pady=10)
+        self.tab1 = ttk.Frame(self.tabControl)
+        self.tab2 = ttk.Frame(self.tabControl)
+        self.tabControl.add(self.tab1, text ='DVM')
+        self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
 
         self.rm = None
         self.inst = None
@@ -78,7 +95,7 @@ class SolartronApp:
         pad = {"padx": 6, "pady": 4}
 
         # --- Connection frame ---
-        conn_frame = ttk.LabelFrame(self.root, text="Connection")
+        conn_frame = ttk.LabelFrame(self.tab1, text="Connection")
         conn_frame.pack(fill="x", **pad)
 
         ttk.Label(conn_frame, text="VISA Resource:").grid(row=0, column=0, sticky="w", **pad)
@@ -99,7 +116,7 @@ class SolartronApp:
         )
 
         # --- Instrument control frame ---
-        ctrl_frame = ttk.LabelFrame(self.root, text="Instrument Control")
+        ctrl_frame = ttk.LabelFrame(self.tab1, text="Instrument Control")
         ctrl_frame.pack(fill="x", **pad)
 
         ttk.Button(ctrl_frame, text="Initialize (BK4)", command=self.cmd_initialize).grid(
@@ -123,7 +140,7 @@ class SolartronApp:
                    command=self.cmd_polarization_off).grid(row=1, column=3, **pad)
 
         # --- Mode & bias frame ---
-        mode_frame = ttk.LabelFrame(self.root, text="Potentiostat / Galvanostat & DC Bias")
+        mode_frame = ttk.LabelFrame(self.tab1, text="Potentiostat / Galvanostat & DC Bias")
         mode_frame.pack(fill="x", **pad)
 
         self.mode_var = tk.StringVar(value="potentiostat")
@@ -154,7 +171,7 @@ class SolartronApp:
         )
 
         # --- DVM frame ---
-        dvm_frame = ttk.LabelFrame(self.root, text="DVM Live Read")
+        dvm_frame = ttk.LabelFrame(self.tab1, text="DVM Live Read")
         dvm_frame.pack(fill="x", **pad)
 
         ttk.Label(dvm_frame, text="Parameter 1 (PX):").grid(row=0, column=0, sticky="w", **pad)
@@ -195,7 +212,7 @@ class SolartronApp:
         # Data accumulates in self.graph_data from the same poll loop that drives
         # the numeric reading - no separate polling, so it stays consistent with
         # whatever's already confirmed working there.
-        graph_frame = ttk.LabelFrame(self.root, text="Live Graph")
+        graph_frame = ttk.LabelFrame(self.tab1, text="Live Graph")
         graph_frame.pack(fill="both", expand=False, **pad)
 
         graph_ctrl = ttk.Frame(graph_frame)
@@ -225,7 +242,7 @@ class SolartronApp:
                            "Data is still being logged and can be exported to CSV.").pack(**pad)
 
         # --- Raw command frame (debugging) - kept front-and-center, not tabbed away ---
-        raw_frame = ttk.LabelFrame(self.root, text="Raw Command (debug)")
+        raw_frame = ttk.LabelFrame(self.tab1, text="Raw Command (debug)")
         raw_frame.pack(fill="x", **pad)
 
         self.raw_cmd_var = tk.StringVar()
@@ -237,7 +254,7 @@ class SolartronApp:
         ttk.Button(raw_frame, text="Send (query)", command=self.query_raw).grid(row=0, column=2, **pad)
 
         # --- Log frame ---
-        log_frame = ttk.LabelFrame(self.root, text="GPIB Traffic Log")
+        log_frame = ttk.LabelFrame(self.tab1, text="GPIB Traffic Log")
         log_frame.pack(fill="both", expand=True, **pad)
 
         self.log_text = tk.Text(log_frame, height=16, state="disabled", font=("Consolas", 9))
@@ -246,10 +263,60 @@ class SolartronApp:
         scrollbar.pack(side="right", fill="y")
         self.log_text.config(yscrollcommand=scrollbar.set)
 
-        ttk.Button(self.root, text="Clear Log", command=self.clear_log).pack(anchor="e", padx=6, pady=4)
+        ttk.Button(self.tab1, text="Clear Log", command=self.clear_log).pack(anchor="e", padx=6, pady=4)
+    # ---------------------------------------------------CYCLIC VOLTAMMETRY
+    
+        CVpar_frame = ttk.LabelFrame(self.tab2, text="Cyclic voltammetry parameters")
+        CVpar_frame.pack(fill="x", **pad)
+        
+        ttk.Label(CVpar_frame, text="Init E:").grid(row=0, column=0, sticky="w", **pad)
+        self.initE = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.initE, width=10).grid(row=0, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="High E:").grid(row=1, column=0, sticky="w", **pad)
+        self.HighE = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.HighE, width=10).grid(row=1, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="Low E:").grid(row=2, column=0, sticky="w", **pad)
+        self.LowE = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.LowE, width=10).grid(row=2, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="Final E:").grid(row=3, column=0, sticky="w", **pad)
+        self.FinalE = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.FinalE, width=10).grid(row=3, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="Scan Polarity Direction").grid(row=4, column=0, sticky="w", **pad)
+        self.scan_pol_var = tk.StringVar(value="Positive")
+        ttk.Radiobutton(CVpar_frame, text="Positive", variable=self.scan_pol_var,
+                         value="Positive", command=self.cmd_set_mode).grid(row=4, column=1, **pad)
+        ttk.Radiobutton(CVpar_frame, text="Negative", variable=self.scan_pol_var,
+                         value="Negative", command=self.cmd_set_mode).grid(row=4, column=2, **pad)
+
+        ttk.Label(CVpar_frame, text="Scan rate (V/s):").grid(row=5, column=0, sticky="w", **pad)
+        self.scanrate = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.scanrate, width=10).grid(row=5, column=1, **pad)   
+        
+        ttk.Label(CVpar_frame, text="Sweep Segments:").grid(row=6, column=0, sticky="w", **pad)
+        self.segments = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.segments, width=10).grid(row=6, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="Sample Interval (V):").grid(row=7, column=0, sticky="w", **pad)
+        self.sampleinterval = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.sampleinterval, width=10).grid(row=7, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="Quiet Time: ").grid(row=8, column=0, sticky="w", **pad)
+        self.quiettime = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.quiettime, width=10).grid(row=8, column=1, **pad)
+        
+        ttk.Label(CVpar_frame, text="Sensitivity: ").grid(row=9, column=0, sticky="w", **pad)
+        self.sens_var = tk.StringVar(value="AutoSens")
+        ttk.Combobox(CVpar_frame, textvariable=self.sens_var, values=list(SENSITIVITY_RANGES.keys()),
+                     width=32, state="readonly").grid(row=9, column=1, **pad)
+        
+        ttk.Button(CVpar_frame, text="Start CV", command=self.beginCV).grid(row=10, column=0, **pad)
 
     # --------------------------------------------------------------- Logging
-
+    
     def _log(self, msg):
         self.log_queue.put(msg)
 
@@ -270,6 +337,7 @@ class SolartronApp:
         self.log_text.config(state="normal")
         self.log_text.delete("1.0", "end")
         self.log_text.config(state="disabled")
+
 
     # ---------------------------------------------------------- Connection
     #
@@ -539,6 +607,23 @@ class SolartronApp:
         else:
             text = f"Raw: {raw_line.strip()}"
         self.root.after(0, lambda: self.reading_var.set(text))
+        
+    def beginCV(self,InitE,FinalE,HighE,LowE,scan_pol_var):
+        if scan_pol_var=="Positive":
+            self.write(f"VA{HighE}")
+            self.write(f"VB{LowE}")
+        else:   
+            self.write(f"VB{HighE}")
+            self.write(f"VA{LowE}")
+            
+        self.write("SW2")
+        
+    def delay(self,quiettime):
+        self.write(f"DL{quiettime}")
+        
+    def segment(self,segments):
+        self.write(f"SM{segments}")
+        
 
     # ------------------------------------------------------------ Graph
 
