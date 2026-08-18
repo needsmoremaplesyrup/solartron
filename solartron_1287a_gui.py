@@ -338,7 +338,7 @@ class SolartronApp:
         )
 
         if HAVE_MPL:
-            self.fig = Figure(figsize=(7, 3), dpi=100)
+            self.fig = Figure(figsize=(7, 5), dpi=100)
             self.ax = self.fig.add_subplot(111)
             self.line1, = self.ax.plot([], [], "-", markersize=2, label="CV diagram")
             self.canvas = FigureCanvasTkAgg(self.fig, master=graph_frame)
