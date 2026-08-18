@@ -264,7 +264,7 @@ class SolartronApp:
         self.log_text.config(yscrollcommand=scrollbar.set)
 
         ttk.Button(self.tab1, text="Clear Log", command=self.clear_log).pack(anchor="e", padx=6, pady=4)
-    # ---------------------------------------------------CYCLIC VOLTAMMETRY
+    # ===========================================  CYCLIC VOLTAMMETRY PARAMETERS
     
         CVpar_frame = ttk.LabelFrame(self.tab2, text="Cyclic voltammetry parameters")
         CVpar_frame.pack(fill="x", **pad)
@@ -312,8 +312,41 @@ class SolartronApp:
         self.sens_var = tk.StringVar(value="AutoSens")
         ttk.Combobox(CVpar_frame, textvariable=self.sens_var, values=list(SENSITIVITY_RANGES.keys()),
                      width=32, state="readonly").grid(row=9, column=1, **pad)
-        
-        ttk.Button(CVpar_frame, text="Start CV", command=self.beginCV).grid(row=10, column=0, **pad)
+
+        ttk.Label(CVpar_frame, text="Post Scan Behavior").grid(row=10, column=0, sticky="w", **pad)
+        self.post_behavior = tk.StringVar(value="freeze")
+        ttk.Radiobutton(CVpar_frame, text="Freeze", variable=self.post_behavior,
+                         value="freeze", command=self.cmd_set_mode).grid(row=10, column=1, **pad)
+        ttk.Radiobutton(CVpar_frame, text="Standby", variable=self.post_behavior,
+                         value="standby", command=self.cmd_set_mode).grid(row=10, column=2, **pad)
+
+
+        ttk.Button(CVpar_frame, text="Start CV", command=self.start_CV).grid(row=11, column=0, **pad)
+        #======================================================== CV graphing
+
+        graph_frame = ttk.LabelFrame(self.tab2, text="Live Graph")
+        graph_frame.pack(fill="both", expand=False, **pad)
+        self.graph_mode_var = tk.StringVar(value="CV diagram")
+
+        graph_ctrl = ttk.Frame(graph_frame)
+        graph_ctrl.pack(fill="x")
+        ttk.Button(graph_ctrl, text="Clear Graph", command=self.clear_graph).pack(
+            side="left", **pad
+        )
+        ttk.Button(graph_ctrl, text="Export Graph Data (CSV)", command=self.export_graph_csv).pack(
+            side="left", **pad
+        )
+
+        if HAVE_MPL:
+            self.fig = Figure(figsize=(7, 3), dpi=100)
+            self.ax = self.fig.add_subplot(111)
+            self.line1, = self.ax.plot([], [], "-", markersize=2, label="CV diagram")
+            self.canvas = FigureCanvasTkAgg(self.fig, master=graph_frame)
+            self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        else:
+            ttk.Label(graph_frame,
+                      text="matplotlib not installed - run 'pip install matplotlib' for live plotting.\n"
+                           "Data is still being logged and can be exported to CSV.").pack(**pad)
 
     # --------------------------------------------------------------- Logging
     
@@ -534,7 +567,7 @@ class SolartronApp:
         self.write(f"PY{py_code}")
 
         self.write("RG0")  # autorange (6.16)
-        self.write("AV1")  # averaging on
+        self.write("AV0")  # averaging off
         self.write("DC0")  # drift correction on
 
         continuous = self.trigger_var.get().startswith("Continuous")
@@ -608,15 +641,24 @@ class SolartronApp:
             text = f"Raw: {raw_line.strip()}"
         self.root.after(0, lambda: self.reading_var.set(text))
         
-    def beginCV(self,InitE,FinalE,HighE,LowE,scan_pol_var):
+    def start_CV(self,InitE,FinalE,HighE,LowE,scan_pol_var,segments,quiettime):
+        self.write("ON1")
+        self.write(f"SM{segments}")
+        self.write(f"DL{quiettime}")
+        if self.post_behavior=="freeze":
+            self.write("OF1")
+        else:
+            self.write("OF0")
         if scan_pol_var=="Positive":
             self.write(f"VA{HighE}")
             self.write(f"VB{LowE}")
         else:   
             self.write(f"VB{HighE}")
             self.write(f"VA{LowE}")
-            
-        self.write("SW2")
+        self.write("SW1")
+        
+    def stop_CV(self):
+        self.write("SW0")
         
     def delay(self,quiettime):
         self.write(f"DL{quiettime}")
@@ -641,7 +683,7 @@ class SolartronApp:
             self.line2.set_label(self.py_var.get().split(" ")[0])
             self.ax.set_xlabel("Elapsed time (s)")
             self.ax.set_ylabel("Value")
-        else:
+        elif mode == "Par2 vs Par1 (e.g. I vs V)":
             # Par2 vs Par1 - e.g. current vs voltage
             x1 = [d[1] for d in self.graph_data]
             y2 = [d[2] for d in self.graph_data]
@@ -650,6 +692,13 @@ class SolartronApp:
             self.line1.set_label(f"{self.py_var.get().split(' ')[0]} vs {self.px_var.get().split(' ')[0]}")
             self.ax.set_xlabel(self.px_var.get().split(" ")[0])
             self.ax.set_ylabel(self.py_var.get().split(" ")[0])
+        elif mode =="CV diagram":
+            x1 = [d[1] for d in self.graph_data]
+            y2 = [d[2] for d in self.graph_data]
+            self.line1.set_data(x1, y2)
+            self.line1.set_label(f"{self.py_var.get().split(' ')[0]} vs {self.px_var.get().split(' ')[0]}")
+            self.ax.set_xlabel(self.px_var.get().split(" ")[0])
+            self.ax.set_ylabel(self.py_var.get().split(" ")[0]) 
 
         self.ax.legend(loc="upper right", fontsize=8)
         self.ax.relim()
