@@ -656,7 +656,7 @@ class SolartronApp:
 
         self.write("PX3")  # output parameter selection (6.17)
         self.write("PY5")
-
+        self.write("PO0")
         self.write("RG0")  # autorange (6.16)
         self.write("AV0")  # averaging off
         self.write("DC0")  # drift correction on
@@ -693,6 +693,7 @@ class SolartronApp:
         else:   
             self.write(f"VB{HighE}")
             self.write(f"VA{LowE}")
+        self.write("PW1")
         self.write("RU1")  # DVM run
         self.write("SW1")
         
