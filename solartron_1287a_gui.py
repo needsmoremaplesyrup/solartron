@@ -643,6 +643,13 @@ class SolartronApp:
         self.root.after(0, lambda: self.reading_var.set(text))
         
     def start_CV(self,InitE,FinalE,HighE,LowE,scan_pol_var,segments,quiettime):
+        InitE=self.InitE
+        FinalE=self.FinalE
+        HighE=self.HighE
+        LowE=self.LowE
+        scan_pol_var=self.scan_pol_var
+        segments=self.segments
+        quiettime=self.quiettime
         if not self.connected:
             messagebox.showwarning("Not connected", "Connect to the instrument first.")
             return
