@@ -69,9 +69,10 @@ class SolartronApp:
         self.tabControl.pack(expand=True,fill="both", padx=10,pady=10)
         self.tab1 = ttk.Frame(self.tabControl)
         self.tab2 = ttk.Frame(self.tabControl)
+        self.tab3 = ttk.Frame(self.tabControl)
         self.tabControl.add(self.tab1, text ='DVM')
         self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
-
+        self.tabControl.add(self.tab3, text ='GPIB Logging')
         self.rm = None
         self.inst = None
         self.connected = False
@@ -175,7 +176,7 @@ class SolartronApp:
         dvm_frame.pack(fill="x", **pad)
 
         ttk.Label(dvm_frame, text="Parameter 1 (PX):").grid(row=0, column=0, sticky="w", **pad)
-        self.px_var = tk.StringVar(value="RE1 (Reference electrode 1)")
+        self.px_var = tk.StringVar(value="dRE (VRE1-VRE2)")
         ttk.Combobox(dvm_frame, textvariable=self.px_var, values=list(PARAM_CODES.keys()),
                      width=32, state="readonly").grid(row=0, column=1, **pad)
 
@@ -185,7 +186,7 @@ class SolartronApp:
                      width=32, state="readonly").grid(row=0, column=3, **pad)
 
         ttk.Label(dvm_frame, text="Trigger mode:").grid(row=1, column=0, sticky="w", **pad)
-        self.trigger_var = tk.StringVar(value="Single (TR0, polled)")
+        self.trigger_var = tk.StringVar(value="Continuous (TR1)")
         ttk.Combobox(dvm_frame, textvariable=self.trigger_var,
                      values=["Single (TR0, polled)", "Continuous (TR1)"],
                      width=32, state="readonly").grid(row=1, column=1, **pad)
@@ -223,13 +224,13 @@ class SolartronApp:
         ttk.Button(graph_ctrl, text="Export Graph Data (CSV)", command=self.export_graph_csv).pack(
             side="left", **pad
         )
-        self.graph_mode_var = tk.StringVar(value="Both vs time")
+        self.graph_mode_var = tk.StringVar(value="Par2 vs Par1 (e.g. I vs V)")
         ttk.Combobox(graph_ctrl, textvariable=self.graph_mode_var,
                      values=["Both vs time", "Par2 vs Par1 (e.g. I vs V)"],
                      width=24, state="readonly").pack(side="left", **pad)
 
         if HAVE_MPL:
-            self.fig = Figure(figsize=(7, 3), dpi=100)
+            self.fig = Figure(figsize=(7, 5), dpi=100)
             self.ax = self.fig.add_subplot(111)
             self.line1, = self.ax.plot([], [], "-", markersize=2, label="Par1")
             self.line2, = self.ax.plot([], [], "-", markersize=2, label="Par2")
@@ -242,7 +243,7 @@ class SolartronApp:
                            "Data is still being logged and can be exported to CSV.").pack(**pad)
 
         # --- Raw command frame (debugging) - kept front-and-center, not tabbed away ---
-        raw_frame = ttk.LabelFrame(self.tab1, text="Raw Command (debug)")
+        raw_frame = ttk.LabelFrame(self.tab3, text="Raw Command (debug)")
         raw_frame.pack(fill="x", **pad)
 
         self.raw_cmd_var = tk.StringVar()
@@ -254,7 +255,7 @@ class SolartronApp:
         ttk.Button(raw_frame, text="Send (query)", command=self.query_raw).grid(row=0, column=2, **pad)
 
         # --- Log frame ---
-        log_frame = ttk.LabelFrame(self.tab1, text="GPIB Traffic Log")
+        log_frame = ttk.LabelFrame(self.tab3, text="GPIB Traffic Log")
         log_frame.pack(fill="both", expand=True, **pad)
 
         self.log_text = tk.Text(log_frame, height=16, state="disabled", font=("Consolas", 9))
@@ -642,9 +643,39 @@ class SolartronApp:
         self.root.after(0, lambda: self.reading_var.set(text))
         
     def start_CV(self,InitE,FinalE,HighE,LowE,scan_pol_var,segments,quiettime):
-        self.write("ON1")
+        if not self.connected:
+            messagebox.showwarning("Not connected", "Connect to the instrument first.")
+            return
+
+        self.write("PX3")  # output parameter selection (6.17)
+        self.write("PY5")
+
+        self.write("RG0")  # autorange (6.16)
+        self.write("AV0")  # averaging off
+        self.write("DC0")  # drift correction on
+        self.write("TR3")
+        
+
+        # Reset graph data for this run
+        self.graph_data = []
+        self.graph_start_time = time.time()
+        if HAVE_MPL:
+            self.line1.set_data([], [])
+            self.line2.set_data([], [])
+            self.ax.set_xlabel("Voltage")
+            self.ax.set_ylabel("Current")
+            self.canvas.draw_idle()
+            
+        continuous = self.trigger_var.get().startswith("Continuous")####Figure out
+
+        self.poll_stop.clear()
+        self.poll_thread = threading.Thread(target=self._dvm_poll_loop, args=(continuous,), daemon=True)
+        self.poll_thread.start()
+        
+        self.write("ON0")
         self.write(f"SM{segments}")
         self.write(f"DL{quiettime}")
+        
         if self.post_behavior=="freeze":
             self.write("OF1")
         else:
@@ -655,16 +686,11 @@ class SolartronApp:
         else:   
             self.write(f"VB{HighE}")
             self.write(f"VA{LowE}")
+        self.write("RU1")  # DVM run
         self.write("SW1")
         
     def stop_CV(self):
         self.write("SW0")
-        
-    def delay(self,quiettime):
-        self.write(f"DL{quiettime}")
-        
-    def segment(self,segments):
-        self.write(f"SM{segments}")
         
 
     # ------------------------------------------------------------ Graph
