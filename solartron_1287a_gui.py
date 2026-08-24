@@ -271,8 +271,8 @@ class SolartronApp:
         CVpar_frame.pack(fill="x", **pad)
         
         ttk.Label(CVpar_frame, text="Init E:").grid(row=0, column=0, sticky="w", **pad)
-        self.initE = tk.DoubleVar(value=0.0)
-        ttk.Entry(CVpar_frame, textvariable=self.initE, width=10).grid(row=0, column=1, **pad)
+        self.InitE = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.InitE, width=10).grid(row=0, column=1, **pad)
         
         ttk.Label(CVpar_frame, text="High E:").grid(row=1, column=0, sticky="w", **pad)
         self.HighE = tk.DoubleVar(value=0.0)
@@ -642,7 +642,7 @@ class SolartronApp:
             text = f"Raw: {raw_line.strip()}"
         self.root.after(0, lambda: self.reading_var.set(text))
         
-    def start_CV(self,InitE,FinalE,HighE,LowE,scan_pol_var,segments,quiettime):
+    def start_CV(self):
         InitE=self.InitE
         FinalE=self.FinalE
         HighE=self.HighE
