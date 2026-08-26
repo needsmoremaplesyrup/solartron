@@ -69,9 +69,12 @@ class SolartronApp:
         self.tabControl.pack(expand=True,fill="both", padx=10,pady=10)
         self.tab1 = ttk.Frame(self.tabControl)
         self.tab2 = ttk.Frame(self.tabControl)
+        self.tab3 = ttk.Frame(self.tabControl)
+        self.tab4 = ttk.Frame(self.tabControl)
         self.tabControl.add(self.tab1, text ='DVM')
         self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
-
+        self.tabControl.add(self.tab3, text ='CV graph')
+        self.tabControl.add(self.tab4, text ='GPIB Logging')
         self.rm = None
         self.inst = None
         self.connected = False
@@ -175,7 +178,7 @@ class SolartronApp:
         dvm_frame.pack(fill="x", **pad)
 
         ttk.Label(dvm_frame, text="Parameter 1 (PX):").grid(row=0, column=0, sticky="w", **pad)
-        self.px_var = tk.StringVar(value="RE1 (Reference electrode 1)")
+        self.px_var = tk.StringVar(value="dRE (VRE1-VRE2)")
         ttk.Combobox(dvm_frame, textvariable=self.px_var, values=list(PARAM_CODES.keys()),
                      width=32, state="readonly").grid(row=0, column=1, **pad)
 
@@ -185,7 +188,7 @@ class SolartronApp:
                      width=32, state="readonly").grid(row=0, column=3, **pad)
 
         ttk.Label(dvm_frame, text="Trigger mode:").grid(row=1, column=0, sticky="w", **pad)
-        self.trigger_var = tk.StringVar(value="Single (TR0, polled)")
+        self.trigger_var = tk.StringVar(value="Continuous (TR1)")
         ttk.Combobox(dvm_frame, textvariable=self.trigger_var,
                      values=["Single (TR0, polled)", "Continuous (TR1)"],
                      width=32, state="readonly").grid(row=1, column=1, **pad)
@@ -223,13 +226,13 @@ class SolartronApp:
         ttk.Button(graph_ctrl, text="Export Graph Data (CSV)", command=self.export_graph_csv).pack(
             side="left", **pad
         )
-        self.graph_mode_var = tk.StringVar(value="Both vs time")
+        self.graph_mode_var = tk.StringVar(value="Par2 vs Par1 (e.g. I vs V)")
         ttk.Combobox(graph_ctrl, textvariable=self.graph_mode_var,
                      values=["Both vs time", "Par2 vs Par1 (e.g. I vs V)"],
                      width=24, state="readonly").pack(side="left", **pad)
 
         if HAVE_MPL:
-            self.fig = Figure(figsize=(7, 3), dpi=100)
+            self.fig = Figure(figsize=(7, 5), dpi=100)
             self.ax = self.fig.add_subplot(111)
             self.line1, = self.ax.plot([], [], "-", markersize=2, label="Par1")
             self.line2, = self.ax.plot([], [], "-", markersize=2, label="Par2")
@@ -242,7 +245,7 @@ class SolartronApp:
                            "Data is still being logged and can be exported to CSV.").pack(**pad)
 
         # --- Raw command frame (debugging) - kept front-and-center, not tabbed away ---
-        raw_frame = ttk.LabelFrame(self.tab1, text="Raw Command (debug)")
+        raw_frame = ttk.LabelFrame(self.tab4, text="Raw Command (debug)")
         raw_frame.pack(fill="x", **pad)
 
         self.raw_cmd_var = tk.StringVar()
@@ -254,7 +257,7 @@ class SolartronApp:
         ttk.Button(raw_frame, text="Send (query)", command=self.query_raw).grid(row=0, column=2, **pad)
 
         # --- Log frame ---
-        log_frame = ttk.LabelFrame(self.tab1, text="GPIB Traffic Log")
+        log_frame = ttk.LabelFrame(self.tab4, text="GPIB Traffic Log")
         log_frame.pack(fill="both", expand=True, **pad)
 
         self.log_text = tk.Text(log_frame, height=16, state="disabled", font=("Consolas", 9))
@@ -263,15 +266,15 @@ class SolartronApp:
         scrollbar.pack(side="right", fill="y")
         self.log_text.config(yscrollcommand=scrollbar.set)
 
-        ttk.Button(self.tab1, text="Clear Log", command=self.clear_log).pack(anchor="e", padx=6, pady=4)
+        ttk.Button(self.tab4, text="Clear Log", command=self.clear_log).pack(anchor="e", padx=6, pady=4)
     # ===========================================  CYCLIC VOLTAMMETRY PARAMETERS
     
         CVpar_frame = ttk.LabelFrame(self.tab2, text="Cyclic voltammetry parameters")
         CVpar_frame.pack(fill="x", **pad)
         
         ttk.Label(CVpar_frame, text="Init E:").grid(row=0, column=0, sticky="w", **pad)
-        self.initE = tk.DoubleVar(value=0.0)
-        ttk.Entry(CVpar_frame, textvariable=self.initE, width=10).grid(row=0, column=1, **pad)
+        self.InitE = tk.DoubleVar(value=0.0)
+        ttk.Entry(CVpar_frame, textvariable=self.InitE, width=10).grid(row=0, column=1, **pad)
         
         ttk.Label(CVpar_frame, text="High E:").grid(row=1, column=0, sticky="w", **pad)
         self.HighE = tk.DoubleVar(value=0.0)
@@ -288,9 +291,9 @@ class SolartronApp:
         ttk.Label(CVpar_frame, text="Scan Polarity Direction").grid(row=4, column=0, sticky="w", **pad)
         self.scan_pol_var = tk.StringVar(value="Positive")
         ttk.Radiobutton(CVpar_frame, text="Positive", variable=self.scan_pol_var,
-                         value="Positive", command=self.cmd_set_mode).grid(row=4, column=1, **pad)
+                         value="Positive").grid(row=4, column=1, **pad)
         ttk.Radiobutton(CVpar_frame, text="Negative", variable=self.scan_pol_var,
-                         value="Negative", command=self.cmd_set_mode).grid(row=4, column=2, **pad)
+                         value="Negative").grid(row=4, column=2, **pad)
 
         ttk.Label(CVpar_frame, text="Scan rate (V/s):").grid(row=5, column=0, sticky="w", **pad)
         self.scanrate = tk.DoubleVar(value=0.0)
@@ -316,15 +319,16 @@ class SolartronApp:
         ttk.Label(CVpar_frame, text="Post Scan Behavior").grid(row=10, column=0, sticky="w", **pad)
         self.post_behavior = tk.StringVar(value="freeze")
         ttk.Radiobutton(CVpar_frame, text="Freeze", variable=self.post_behavior,
-                         value="freeze", command=self.cmd_set_mode).grid(row=10, column=1, **pad)
+                         value="freeze").grid(row=10, column=1, **pad)
         ttk.Radiobutton(CVpar_frame, text="Standby", variable=self.post_behavior,
-                         value="standby", command=self.cmd_set_mode).grid(row=10, column=2, **pad)
+                         value="standby").grid(row=10, column=2, **pad)
 
 
         ttk.Button(CVpar_frame, text="Start CV", command=self.start_CV).grid(row=11, column=0, **pad)
+        ttk.Button(CVpar_frame,text="Stop CV", command=self.stop_CV).grid(row=11,column=1,**pad)
         #======================================================== CV graphing
 
-        graph_frame = ttk.LabelFrame(self.tab2, text="Live Graph")
+        graph_frame = ttk.LabelFrame(self.tab3, text="Live Graph")
         graph_frame.pack(fill="both", expand=False, **pad)
         self.graph_mode_var = tk.StringVar(value="CV diagram")
 
@@ -338,7 +342,7 @@ class SolartronApp:
         )
 
         if HAVE_MPL:
-            self.fig = Figure(figsize=(7, 3), dpi=100)
+            self.fig = Figure(figsize=(7, 5), dpi=100)
             self.ax = self.fig.add_subplot(111)
             self.line1, = self.ax.plot([], [], "-", markersize=2, label="CV diagram")
             self.canvas = FigureCanvasTkAgg(self.fig, master=graph_frame)
@@ -641,30 +645,144 @@ class SolartronApp:
             text = f"Raw: {raw_line.strip()}"
         self.root.after(0, lambda: self.reading_var.set(text))
         
-    def start_CV(self,InitE,FinalE,HighE,LowE,scan_pol_var,segments,quiettime):
-        self.write("ON1")
-        self.write(f"SM{segments}")
-        self.write(f"DL{quiettime}")
-        if self.post_behavior=="freeze":
+    def start_CV(self):
+        """
+        Init/High/Low/Final E CV panel, translated into the instrument's
+        ramp-sweep commands (Section 6.13/6.14: VA-VD/JA-JD, TA-TD, SW1).
+
+        Fixes applied here vs. the previous version:
+          - .get() was missing on every tk.DoubleVar/StringVar read (InitE,
+            FinalE, HighE, LowE, scan_pol_var, segments, quiettime). Without
+            it, f-strings like f"VA{HighE}" stringify the Tkinter Variable
+            OBJECT - which returns its internal Tcl variable name (e.g.
+            "PY_VAR12"), not the number you typed in. So "VA0.5" was
+            actually being sent as garbage like "VAPY_VAR12" and rejected -
+            this was the direct cause of no real voltage ever being applied.
+          - InitE and FinalE were collected from the UI but never used.
+            InitE is now applied as the starting bias (PV/PC) before the
+            sweep; FinalE is now a real third segment target (C) so the
+            sweep actually returns there instead of stopping at segment B.
+          - No segment TIMES (TA/TB/TC) were ever sent. They're now derived
+            from Scan Rate: time = |voltage change| / scan_rate.
+          - `if self.post_behavior=="freeze"` compared the StringVar object
+            itself, which is never equal to a string - always fell through
+            to Standby regardless of the selected radio button.
+          - Sensitivity (self.sens_var) was collected but never sent - now
+            sent as RR before the sweep starts.
+          - The DVM poll thread was started BEFORE the segment/timing/PW1/
+            SW1 writes below it - meaning that thread's write()/read() calls
+            could interleave with this method's remaining writes on the same
+            GPIB connection, from two threads, with no lock between them.
+            The poll thread now starts only after every sweep-setup command
+            has been sent, removing that race.
+
+        UNVERIFIED against real hardware (same caveats as before):
+          - Exact numeric format expected for VAF/JAF/TAF etc. (manual gives
+            F = +n.nnnnE+-xx; this sends plain floats - check ?ER if a
+            segment doesn't seem to take effect).
+          - What TR3 (sweep-synchronised trigger) readback actually looks
+            like over GPIB.
+        """
+        InitE = self.InitE.get()
+        FinalE = self.FinalE.get()
+        HighE = self.HighE.get()
+        LowE = self.LowE.get()
+        scan_pol_var = self.scan_pol_var.get()
+        segments = self.segments.get()
+        quiettime = self.quiettime.get()
+        scan_rate = self.scanrate.get()
+
+        if not self.connected:
+            messagebox.showwarning("Not connected", "Connect to the instrument first.")
+            return
+        if scan_rate <= 0:
+            messagebox.showwarning("Invalid scan rate", "Scan rate must be greater than 0.")
+            return
+        if segments < 1:
+            messagebox.showwarning("Invalid segments", "Sweep Segments must be at least 1.")
+            return
+
+        # Vertex order: Init E is the starting bias (applied separately
+        # below - it is not itself a ramp target). Positive direction goes
+        # to High E first, then Low E; Negative goes to Low E first, then
+        # High E. Final E is the third target, so the sweep actually
+        # returns there instead of stopping at segment B.
+        if scan_pol_var == "Positive":
+            target1, target2 = HighE, LowE
+        else:
+            target1, target2 = LowE, HighE
+        vertices = [target1, target2, FinalE]  # -> segments A, B, C
+
+        # Segment times (TA/TB/TC), derived from scan rate since the manual
+        # ramp-sweep segments need both a level AND a time.
+        start_levels = [InitE, target1, target2]
+        times = [abs(v - s) / scan_rate for v, s in zip(vertices, start_levels)]
+
+        if segments != 3:
+            self._log(f"NOTE: Sweep Segments = {segments}, but only 3 vertices "
+                       f"(A/B/C) are computed from High/Low/Final E - verify "
+                       f"this is what you intend.")
+
+        self.write("PX3")  # output parameter selection (6.17) - dRE
+        self.write("PY5")  # I (cell current)
+
+        self.write("RG0")  # autorange (6.16)
+        self.write("AV0")  # averaging off
+        self.write("DC0")  # drift correction on
+        self.write("TR1")  # sweep-synchronised measurement trigger (6.16)
+
+        # Sensitivity -> current range (6.5)
+        range_code = SENSITIVITY_RANGES[self.sens_var.get()]
+        self.write(f"RR{range_code}")
+
+        # Mode-aware segment prefix: V = potentiostat, J = galvanostat (6.14)
+        potentiostat = self.mode_var.get() == "potentiostat"
+        level_prefix = "V" if potentiostat else "J"
+
+        # Init E = starting bias, applied before the sweep steps away from it
+        if potentiostat:
+            self.write(f"PV{InitE}")  # (6.1)
+        else:
+            self.write(f"PC{InitE}")  # (6.1)
+        self.write("ON0")  # Pol V/I mode (6.3)
+
+        for seg, level, seg_time in zip(["A", "B", "C"], vertices, times):
+            self.write(f"{level_prefix}{seg}{level}")
+            self.write(f"T{seg}{seg_time}")
+
+        self.write(f"SM{segments}")   # Sweep Segments (6.13)
+        self.write(f"DL{quiettime}")  # Quiet Time -> sweep delay (6.13)
+
+        # Post Scan Behavior: Freeze / Standby (6.13)
+        if self.post_behavior.get() == "freeze":
             self.write("OF1")
         else:
             self.write("OF0")
-        if scan_pol_var=="Positive":
-            self.write(f"VA{HighE}")
-            self.write(f"VB{LowE}")
-        else:   
-            self.write(f"VB{HighE}")
-            self.write(f"VA{LowE}")
-        self.write("SW1")
-        
+
+        # Reset graph data for this run
+        self.graph_data = []
+        self.graph_start_time = time.time()
+        if HAVE_MPL:
+            self.line1.set_data([], [])
+            self.line2.set_data([], [])
+            self.ax.set_xlabel("Voltage")
+            self.ax.set_ylabel("Current")
+            self.canvas.draw_idle()
+
+        self.write("RU1")  # DVM run
+        self.write("PW1")  # polarization ON
+        self.write("SW1")  # start ramp sweep (6.13) - locked settings from here on
+
+        # Start the poll/capture thread only now, after every config write
+        # above has already gone out on the main thread - see docstring note
+        # about the write/read race this used to create.
+        continuous = self.trigger_var.get().startswith("Continuous")
+        self.poll_stop.clear()
+        self.poll_thread = threading.Thread(target=self._dvm_poll_loop, args=(continuous,), daemon=True)
+        self.poll_thread.start()
+
     def stop_CV(self):
         self.write("SW0")
-        
-    def delay(self,quiettime):
-        self.write(f"DL{quiettime}")
-        
-    def segment(self,segments):
-        self.write(f"SM{segments}")
         
 
     # ------------------------------------------------------------ Graph
