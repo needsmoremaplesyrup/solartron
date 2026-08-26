@@ -70,17 +70,12 @@ class SolartronApp:
         self.tab1 = ttk.Frame(self.tabControl)
         self.tab2 = ttk.Frame(self.tabControl)
         self.tab3 = ttk.Frame(self.tabControl)
-<<<<<<< HEAD
         self.tab4 = ttk.Frame(self.tabControl)
         self.tabControl.add(self.tab1, text ='DVM')
         self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
         self.tabControl.add(self.tab3, text ='CV graph')
         self.tabControl.add(self.tab4, text ='GPIB Logging')
-=======
-        self.tabControl.add(self.tab1, text ='DVM')
-        self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
-        self.tabControl.add(self.tab3, text ='GPIB Logging')
->>>>>>> 4e3b30671978066fb0247b45ece29a66ef0e5a3c
+
         self.rm = None
         self.inst = None
         self.connected = False
