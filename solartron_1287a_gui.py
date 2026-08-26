@@ -70,11 +70,17 @@ class SolartronApp:
         self.tab1 = ttk.Frame(self.tabControl)
         self.tab2 = ttk.Frame(self.tabControl)
         self.tab3 = ttk.Frame(self.tabControl)
+<<<<<<< HEAD
         self.tab4 = ttk.Frame(self.tabControl)
         self.tabControl.add(self.tab1, text ='DVM')
         self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
         self.tabControl.add(self.tab3, text ='CV graph')
         self.tabControl.add(self.tab4, text ='GPIB Logging')
+=======
+        self.tabControl.add(self.tab1, text ='DVM')
+        self.tabControl.add(self.tab2, text ='Cyclic Voltametry')
+        self.tabControl.add(self.tab3, text ='GPIB Logging')
+>>>>>>> 4e3b30671978066fb0247b45ece29a66ef0e5a3c
         self.rm = None
         self.inst = None
         self.connected = False
@@ -245,7 +251,11 @@ class SolartronApp:
                            "Data is still being logged and can be exported to CSV.").pack(**pad)
 
         # --- Raw command frame (debugging) - kept front-and-center, not tabbed away ---
+<<<<<<< HEAD
         raw_frame = ttk.LabelFrame(self.tab4, text="Raw Command (debug)")
+=======
+        raw_frame = ttk.LabelFrame(self.tab3, text="Raw Command (debug)")
+>>>>>>> 4e3b30671978066fb0247b45ece29a66ef0e5a3c
         raw_frame.pack(fill="x", **pad)
 
         self.raw_cmd_var = tk.StringVar()
@@ -257,7 +267,11 @@ class SolartronApp:
         ttk.Button(raw_frame, text="Send (query)", command=self.query_raw).grid(row=0, column=2, **pad)
 
         # --- Log frame ---
+<<<<<<< HEAD
         log_frame = ttk.LabelFrame(self.tab4, text="GPIB Traffic Log")
+=======
+        log_frame = ttk.LabelFrame(self.tab3, text="GPIB Traffic Log")
+>>>>>>> 4e3b30671978066fb0247b45ece29a66ef0e5a3c
         log_frame.pack(fill="both", expand=True, **pad)
 
         self.log_text = tk.Text(log_frame, height=16, state="disabled", font=("Consolas", 9))
@@ -645,6 +659,7 @@ class SolartronApp:
             text = f"Raw: {raw_line.strip()}"
         self.root.after(0, lambda: self.reading_var.set(text))
         
+<<<<<<< HEAD
     def start_CV(self):
         """
         Init/High/Low/Final E CV panel, translated into the instrument's
@@ -781,6 +796,62 @@ class SolartronApp:
         self.poll_thread = threading.Thread(target=self._dvm_poll_loop, args=(continuous,), daemon=True)
         self.poll_thread.start()
 
+=======
+    def start_CV(self,InitE,FinalE,HighE,LowE,scan_pol_var,segments,quiettime):
+        InitE=self.InitE
+        FinalE=self.FinalE
+        HighE=self.HighE
+        LowE=self.LowE
+        scan_pol_var=self.scan_pol_var
+        segments=self.segments
+        quiettime=self.quiettime
+        if not self.connected:
+            messagebox.showwarning("Not connected", "Connect to the instrument first.")
+            return
+
+        self.write("PX3")  # output parameter selection (6.17)
+        self.write("PY5")
+        self.write("PO0")
+        self.write("RG0")  # autorange (6.16)
+        self.write("AV0")  # averaging off
+        self.write("DC0")  # drift correction on
+        self.write("TR3")
+        
+
+        # Reset graph data for this run
+        self.graph_data = []
+        self.graph_start_time = time.time()
+        if HAVE_MPL:
+            self.line1.set_data([], [])
+            self.line2.set_data([], [])
+            self.ax.set_xlabel("Voltage")
+            self.ax.set_ylabel("Current")
+            self.canvas.draw_idle()
+            
+        continuous = self.trigger_var.get().startswith("Continuous")####Figure out
+
+        self.poll_stop.clear()
+        self.poll_thread = threading.Thread(target=self._dvm_poll_loop, args=(continuous,), daemon=True)
+        self.poll_thread.start()
+        
+        self.write("ON0")
+        self.write(f"SM{segments}")
+        self.write(f"DL{quiettime}")
+        
+        if self.post_behavior=="freeze":
+            self.write("OF1")
+        else:
+            self.write("OF0")
+        if scan_pol_var=="Positive":
+            self.write(f"VA{HighE}")
+            self.write(f"VB{LowE}")
+        else:   
+            self.write(f"VB{HighE}")
+            self.write(f"VA{LowE}")
+        self.write("PW1")
+        self.write("RU1")  # DVM run
+        self.write("SW1")
+        
     def stop_CV(self):
         self.write("SW0")
         
