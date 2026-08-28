@@ -1,3 +1,36 @@
+"""
+Read the pyvisa and 1287A manuals to understand. This can do basic potentio/galvano stat measurements as well as 
+basic CVs. 
+
+ANNOTATION - high-level architecture, for orientation before reading the rest:
+
+  - This is a Tkinter GUI that talks to a Solartron 1287A potentiostat/
+    galvanostat over GPIB, using pyvisa as the transport layer. pyvisa just
+    ships raw ASCII strings back and forth (self.inst.write / .read); every
+    "command" in this file (PV, PC, VA, TR1, RU1, ...) is a 1287A command
+    code straight out of the instrument manual - the section numbers in the
+    inline comments (e.g. "(6.1)") point back to where each one is defined
+    there.
+
+  - GUI thread vs worker threads: Tkinter widgets may only be touched from
+    the main/GUI thread. But GPIB reads/writes can block (a slow instrument,
+    a dropped connection), so anything that talks to the instrument runs on
+    a background `threading.Thread` (connect, DVM polling) so the window
+    doesn't freeze. Those threads never touch widgets directly - they either
+    call `self.root.after(0, ...)` to schedule a GUI update back on the main
+    thread, or push a string onto `self.log_queue`, which a `root.after`-
+    driven poll loop (`_poll_log_queue`) drains on the main thread every
+    100ms. That queue is what makes the logging thread-safe.
+
+  - The four tabs are just `ttk.Frame`s added to a `ttk.Notebook`; widgets
+    built in `_build_ui` are parented to `self.tab1` / `tab2` / `tab3` /
+    `tab4` to land on the right tab, but the underlying instrument commands
+    are the same regardless of which tab you're looking at.
+"""
+
+
+
+
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
 import threading
@@ -20,6 +53,13 @@ try:
 except ImportError:
     HAVE_MPL = False
 
+
+# The three dicts below back every Combobox/dropdown in the GUI: the dict
+# KEY is the human-readable label shown to the user, and the VALUE is the
+# integer code the 1287A actually expects on the wire (e.g. selecting
+# "I (Cell current)" for Parameter 1 sends "PX5"). Keeping label -> code in
+# one place means the GUI only ever needs `list(PARAM_CODES.keys())` for
+# display and `PARAM_CODES[selected_label]` to get the wire value.
 
 PARAM_CODES = {
     "CE (Counter electrode)": 0,
@@ -76,26 +116,47 @@ class SolartronApp:
         self.tabControl.add(self.tab3, text ='CV graph')
         self.tabControl.add(self.tab4, text ='GPIB Logging')
 
+        # rm = the pyvisa ResourceManager, inst = the open instrument handle.
+        # Both stay None until connect() succeeds; every instrument call
+        # checks self.connected first (see write()/read() below) so a stray
+        # button press before connecting fails safely instead of crashing.
         self.rm = None
         self.inst = None
         self.connected = False
 
+        # poll_thread is the background thread that repeatedly reads the DVM
+        # (see _dvm_poll_loop). poll_stop is how the GUI thread asks that
+        # thread to exit cleanly (Event.set() then Thread.join()) instead of
+        # killing it outright. log_queue is the thread-safe hand-off point
+        # described in the module docstring above.
         self.poll_thread = None
         self.poll_stop = threading.Event()
         self.log_queue = queue.Queue()
 
+        # Accumulated (elapsed_time, param1, param2) tuples for whatever run
+        # is currently in progress - this is what gets plotted and what
+        # export_graph_csv() writes out. Reset at the start of every DVM/CV
+        # run by clear_graph() or the run-start code itself.
         self.graph_data = []
         self.graph_start_time = None
 
         self._build_ui()
         self._poll_log_queue()
+        # NOTE: this immediately attempts a connection using whatever the
+        # default VISA Resource field says (GPIB0::6::INSTR), before the
+        # user has had a chance to edit it. If that address is wrong for
+        # your setup, expect a connection-error dialog on launch - just hit
+        # Connect again once you've corrected the resource string.
         self.toggle_connect()
         if pyvisa is None:
             self._log("ERROR: pyvisa is not installed. Run: pip install pyvisa")
 
-    # ------------------------------------------------------------------ UI
+    # ------------------------------------------------------------------ UI building
 
     def _build_ui(self):
+        #This is just the UI of the program, each frame corresponds to a section of a tab. You can relate the buttons 
+        #to a command or variable that it references. This allows us to exectue commands or interact with variables
+        #through the GUI
         pad = {"padx": 6, "pady": 4}
 
         # --- Connection frame ---
@@ -147,6 +208,9 @@ class SolartronApp:
         mode_frame = ttk.LabelFrame(self.tab1, text="Potentiostat / Galvanostat & DC Bias")
         mode_frame.pack(fill="x", **pad)
 
+        # self.mode_var holds "potentiostat"/"galvanostat" as a plain string
+        # for readability in the GUI code; cmd_set_mode() is what translates
+        # that back into the PO0/PO1 wire code when the radio button fires.
         self.mode_var = tk.StringVar(value="potentiostat")
         ttk.Radiobutton(mode_frame, text="Potentiostat (PO0)", variable=self.mode_var,
                          value="potentiostat", command=self.cmd_set_mode).grid(row=0, column=0, **pad)
@@ -175,6 +239,10 @@ class SolartronApp:
         )
 
         # --- DVM frame ---
+        # DVM = the instrument's digital voltmeter functions: it can report
+        # up to two parameters at once (Par1/Par2, i.e. PX/PY), chosen from
+        # PARAM_CODES. This whole block just builds the widgets; the actual
+        # PX/PY commands get sent when Start DVM is pressed (start_dvm()).
         dvm_frame = ttk.LabelFrame(self.tab1, text="DVM Live Read")
         dvm_frame.pack(fill="x", **pad)
 
@@ -331,7 +399,7 @@ class SolartronApp:
 
         graph_frame = ttk.LabelFrame(self.tab3, text="Live Graph")
         graph_frame.pack(fill="both", expand=False, **pad)
-        self.graph_mode_var = tk.StringVar(value="CV diagram")
+        cv_graph_mode = "CV diagram"
 
         graph_ctrl = ttk.Frame(graph_frame)
         graph_ctrl.pack(fill="x")
@@ -345,12 +413,13 @@ class SolartronApp:
             side="left",**pad
         )
 
+        self.graph_mode_var_cv = cv_graph_mode
         if HAVE_MPL:
-            self.fig = Figure(figsize=(7,79), dpi=100)
-            self.ax = self.fig.add_subplot(111)
-            self.line1, = self.ax.plot([], [], "-", markersize=2, label="CV diagram")
-            self.canvas = FigureCanvasTkAgg(self.fig, master=graph_frame)
-            self.canvas.get_tk_widget().pack(fill="both", expand=True)
+            self.fig_cv = Figure(figsize=(7, 5), dpi=100)
+            self.ax_cv = self.fig_cv.add_subplot(111)
+            self.line1_cv, = self.ax_cv.plot([], [], "-", markersize=2, label="CV diagram")
+            self.canvas_cv = FigureCanvasTkAgg(self.fig_cv, master=graph_frame)
+            self.canvas_cv.get_tk_widget().pack(fill="both", expand=True)
         else:
             ttk.Label(graph_frame,
                       text="matplotlib not installed - run 'pip install matplotlib' for live plotting.\n"
@@ -359,16 +428,27 @@ class SolartronApp:
     # --------------------------------------------------------------- Logging
     
     def _log(self, msg):
+        # Safe to call from ANY thread (main or background) - it only ever
+        # touches the queue, never a widget directly. This is the one
+        # function background threads should use to report status/errors.
         self.log_queue.put(msg)
 
     def _poll_log_queue(self):
+        # Runs only on the GUI thread, re-scheduling itself every 100ms via
+        # root.after (this is the standard Tkinter pattern for "check a
+        # queue periodically" since there's no blocking wait that keeps the
+        # event loop alive). Drains everything currently queued each tick,
+        # so log lines appear in short bursts rather than one at a time.
+        # The Text widget is kept "disabled" between updates so the user
+        # can't accidentally edit the log; briefly flipped to "normal" here
+        # to insert text, then back to "disabled".
         try:
             while True:
                 msg = self.log_queue.get_nowait()
                 ts = datetime.datetime.now().strftime("%H:%M:%S.%f")[:-3]
                 self.log_text.config(state="normal")
                 self.log_text.insert("end", f"[{ts}] {msg}\n")
-                self.log_text.see("end")
+                self.log_text.see("end")  # auto-scroll to the newest line
                 self.log_text.config(state="disabled")
         except queue.Empty:
             pass
@@ -381,12 +461,13 @@ class SolartronApp:
 
 
     # ---------------------------------------------------------- Connection
-    #
-    # Both of these dispatch to background-thread workers so a hung
-    # open_resource()/list_resources() call can't freeze the GUI. Widgets
-    # are only ever touched back on the main thread via root.after().
 
     def list_resources(self):
+        # Asks pyvisa to enumerate every VISA-addressable instrument it can
+        # see (GPIB, USB, serial, ...) and logs the list - useful for
+        # figuring out the right resource string (e.g. "GPIB0::6::INSTR")
+        # without guessing. Runs in a background thread because enumerating
+        # can be slow on some VISA backends.
         if pyvisa is None:
             messagebox.showerror("Error", "pyvisa is not installed.")
             return
@@ -419,6 +500,11 @@ class SolartronApp:
         threading.Thread(target=self._connect_worker, args=(resource,), daemon=True).start()
 
     def _connect_worker(self, resource):
+        # Background thread: does the actual (potentially slow/blocking)
+        # pyvisa open_resource() call, then hands control back to the GUI
+        # thread via root.after(0, ...) rather than updating self.status_var
+        # or messagebox directly from here (both are widget-adjacent and
+        # not thread-safe).
         try:
             rm = pyvisa.ResourceManager()
             # open_timeout bounds open_resource() itself on most backends. If
@@ -444,6 +530,12 @@ class SolartronApp:
         self.status_var.set("Connected")
         self.connect_btn.config(text="Disconnect", state="normal")
 
+        # Runs once, right after a successful connection, to put the
+        # instrument into a known, predictable state before anything else
+        # touches it: fixed reply format (GP2/OT0/OS0) so parsing responses
+        # elsewhere in this file can rely on a consistent layout, standby
+        # (BY1) and polarization off (PW0) as a safety default so the cell
+        # doesn't get biased until the user explicitly asks for it.
         self.write("GP2")   # short ASCII, no time (6.19)
         self.write("OT0")   # terminator = CR LF (6.19)
         self.write("OS0")   # separator = comma (6.19)
@@ -470,6 +562,12 @@ class SolartronApp:
         self._log("Disconnected")
 
     # ------------------------------------------------------- Low-level I/O
+
+    # write/read/query are the only three functions in the whole file that
+    # actually touch self.inst (the pyvisa handle). Every other method -
+    # cmd_initialize, start_dvm, start_CV, send_raw, etc. - goes through
+    # these rather than calling self.inst directly, so the "not connected"
+    # guard and the GPIB traffic logging only need to exist in one place.
 
     def write(self, cmd):
         """Write a command to the instrument and log it. Returns True on success."""
@@ -510,6 +608,11 @@ class SolartronApp:
         self.polarization_var.set("OFF")
 
     def cmd_self_test(self):
+        # cmd_self_test runs on the GUI thread (it's a direct button
+        # command, not started in a worker thread), so this sleep(1.0)
+        # will freeze the whole window for a second - fine for a quick
+        # manual self-test, but worth knowing if you ever wire this into
+        # something automated.
         self.write("BK2")  # Check / self-test (6.20)
         time.sleep(1.0)  # adjust based on real observed self-test duration
         resp = self.query("?TS")
@@ -539,6 +642,10 @@ class SolartronApp:
         self.write(f"RR{code}")  # standard resistor / range selection (6.5)
 
     def cmd_apply_bias(self):
+        # The +-14.5V / +-2A limits below are hardware limits on the 1287A
+        # itself (potentiostat vs galvanostat output range) - they're
+        # checked here so a typo gets a warning dialog instead of being
+        # silently sent to the instrument and rejected/clipped there.
         value = self.bias_var.get()
         if self.mode_var.get() == "potentiostat":
             if not (-14.5 <= value <= 14.5):
@@ -568,6 +675,11 @@ class SolartronApp:
             messagebox.showwarning("Not connected", "Connect to the instrument first.")
             return
 
+        # Look up the selected dropdown labels back to their wire codes
+        # (see PARAM_CODES at the top of the file), then configure the
+        # instrument's measurement settings before starting the run. All
+        # of this happens synchronously on the GUI thread - it's just a
+        # handful of quick writes, not reads, so it doesn't block noticeably.
         px_code = PARAM_CODES[self.px_var.get()]
         py_code = PARAM_CODES[self.py_var.get()]
 
@@ -583,7 +695,8 @@ class SolartronApp:
 
         self.write("RU1")  # DVM run
 
-        # Reset graph data for this run
+        # Reset graph data for this run - clears both tabs' figures since
+        # they share self.graph_data.
         self.graph_data = []
         self.graph_start_time = time.time()
         if HAVE_MPL:
@@ -592,6 +705,8 @@ class SolartronApp:
             self.ax.set_xlabel("Elapsed time (s)")
             self.ax.set_ylabel("Value")
             self.canvas.draw_idle()
+            self.line1_cv.set_data([], [])
+            self.canvas_cv.draw_idle()
 
         self.poll_stop.clear()
         self.poll_thread = threading.Thread(target=self._dvm_poll_loop, args=(continuous,), daemon=True)
@@ -602,6 +717,11 @@ class SolartronApp:
         self._log(f"DVM started. PX={px_code}, PY={py_code}, continuous={continuous}")
 
     def stop_dvm(self):
+        # Signal the poll loop to exit (poll_stop.set()), then block up to
+        # 2s waiting for it to actually finish (join) before sending RU0.
+        # This ordering matters: without the join, RU0 could race with a
+        # write()/read() still in flight on the poll thread, on the same
+        # GPIB connection.
         self.poll_stop.set()
         if self.poll_thread is not None:
             self.poll_thread.join(timeout=2.0)
@@ -621,9 +741,14 @@ class SolartronApp:
         trigger?) is not fully confirmed yet - watch the log panel and adjust
         this loop once you see real traffic.
         """
-        interval = max(0.1, self.interval_var.get())
+        interval = max(0.1, self.interval_var.get())  # floor of 0.1s regardless of the entered value
         while not self.poll_stop.is_set():
             try:
+                # In "Single" trigger mode the instrument only reports one
+                # reading per RU1, so it has to be re-armed every loop
+                # iteration; in "Continuous" mode RU1 was already sent once
+                # in start_dvm() and the instrument is expected to keep
+                # streaming, so this loop just keeps reading.
                 if not continuous:
                     self.write("RU1")
                 resp = self.read()
@@ -631,9 +756,12 @@ class SolartronApp:
                     self._update_reading(resp)
             except Exception as e:
                 self._log(f"ERROR in DVM poll loop: {e}")
-            time.sleep(interval)
+            time.sleep(interval)  # paces the loop; also yields the GIL between GPIB calls
 
     def _update_reading(self, raw_line):
+        # Called from the poll-loop background thread. Splits on "," because
+        # OS0 (set in _on_connect_success) configures comma as the field
+        # separator between Par1 and Par2 in each reply line.
         parts = raw_line.strip().split(",")
         if len(parts) >= 2:
             text = f"Par1 ({self.px_var.get().split(' ')[0]}): {parts[0]}      " \
@@ -641,51 +769,24 @@ class SolartronApp:
             try:
                 p1, p2 = float(parts[0]), float(parts[1])
                 elapsed = time.time() - self.graph_start_time
+                # graph_data itself is a plain list append from a background
+                # thread - safe in CPython because list.append is atomic
+                # under the GIL, but the actual matplotlib redraw is
+                # deferred to the GUI thread via root.after, since Tkinter/
+                # matplotlib widget updates are not thread-safe.
                 self.graph_data.append((elapsed, p1, p2))
                 self.root.after(0, self._update_graph)
             except ValueError:
                 pass  # not numeric (e.g. an echoed status string) - skip plotting it
         else:
             text = f"Raw: {raw_line.strip()}"
+        # Same deferral pattern for the plain-text reading label.
         self.root.after(0, lambda: self.reading_var.set(text))
         
     def start_CV(self):
         """
         Init/High/Low/Final E CV panel, translated into the instrument's
         ramp-sweep commands (Section 6.13/6.14: VA-VD/JA-JD, TA-TD, SW1).
-
-        Fixes applied here vs. the previous version:
-          - .get() was missing on every tk.DoubleVar/StringVar read (InitE,
-            FinalE, HighE, LowE, scan_pol_var, segments, quiettime). Without
-            it, f-strings like f"VA{HighE}" stringify the Tkinter Variable
-            OBJECT - which returns its internal Tcl variable name (e.g.
-            "PY_VAR12"), not the number you typed in. So "VA0.5" was
-            actually being sent as garbage like "VAPY_VAR12" and rejected -
-            this was the direct cause of no real voltage ever being applied.
-          - InitE and FinalE were collected from the UI but never used.
-            InitE is now applied as the starting bias (PV/PC) before the
-            sweep; FinalE is now a real third segment target (C) so the
-            sweep actually returns there instead of stopping at segment B.
-          - No segment TIMES (TA/TB/TC) were ever sent. They're now derived
-            from Scan Rate: time = |voltage change| / scan_rate.
-          - `if self.post_behavior=="freeze"` compared the StringVar object
-            itself, which is never equal to a string - always fell through
-            to Standby regardless of the selected radio button.
-          - Sensitivity (self.sens_var) was collected but never sent - now
-            sent as RR before the sweep starts.
-          - The DVM poll thread was started BEFORE the segment/timing/PW1/
-            SW1 writes below it - meaning that thread's write()/read() calls
-            could interleave with this method's remaining writes on the same
-            GPIB connection, from two threads, with no lock between them.
-            The poll thread now starts only after every sweep-setup command
-            has been sent, removing that race.
-
-        UNVERIFIED against real hardware (same caveats as before):
-          - Exact numeric format expected for VAF/JAF/TAF etc. (manual gives
-            F = +n.nnnnE+-xx; this sends plain floats - check ?ER if a
-            segment doesn't seem to take effect).
-          - What TR3 (sweep-synchronised trigger) readback actually looks
-            like over GPIB.
         """
         InitE = self.InitE.get()
         FinalE = self.FinalE.get()
@@ -763,14 +864,17 @@ class SolartronApp:
         else:
             self.write("OF0")
 
-        # Reset graph data for this run
+        # Reset graph data for this run - clears both tabs' figures since
+        # they share self.graph_data.
         self.graph_data = []
         self.graph_start_time = time.time()
         if HAVE_MPL:
+            self.line1_cv.set_data([], [])
+            self.ax_cv.set_xlabel("Voltage")
+            self.ax_cv.set_ylabel("Current")
+            self.canvas_cv.draw_idle()
             self.line1.set_data([], [])
             self.line2.set_data([], [])
-            self.ax.set_xlabel("Voltage")
-            self.ax.set_ylabel("Current")
             self.canvas.draw_idle()
 
         self.write("RU1")  # DVM run
@@ -791,8 +895,14 @@ class SolartronApp:
     # ------------------------------------------------------------ Graph
 
     def _update_graph(self):
+        # Always runs on the GUI thread (scheduled via root.after in
+        # _update_reading). Redraws each figure from the full self.graph_data
+        # history each call rather than appending a point to the existing
+        # line - simpler, and cheap enough at typical polling rates, but
+        # means redraw cost grows with run length.
         if not HAVE_MPL or not self.graph_data:
             return
+
         mode = self.graph_mode_var.get()
         if mode == "Both vs time":
             xs = [d[0] for d in self.graph_data]
@@ -822,26 +932,37 @@ class SolartronApp:
             self.line1.set_label(f"{self.py_var.get().split(' ')[0]} vs {self.px_var.get().split(' ')[0]}")
             self.ax.set_xlabel(self.px_var.get().split(" ")[0])
             self.ax.set_ylabel(self.py_var.get().split(" ")[0])
-        elif mode =="CV diagram":
-            x1 = [d[1] for d in self.graph_data]
-            y2 = [d[2] for d in self.graph_data]
-            self.line1.set_data(x1, y2)
-            self.line1.set_label(f"{self.py_var.get().split(' ')[0]} vs {self.px_var.get().split(' ')[0]}")
-            self.ax.set_xlabel(self.px_var.get().split(" ")[0])
-            self.ax.set_ylabel(self.py_var.get().split(" ")[0]) 
 
         self.ax.legend(loc="upper right", fontsize=8)
         self.ax.relim()
         self.ax.autoscale_view()
         self.canvas.draw_idle()
 
+        # CV tab: always "CV diagram" mode (Par2 vs Par1, no time axis) -
+        # this tab has no mode dropdown of its own.
+        x1 = [d[1] for d in self.graph_data]
+        y2 = [d[2] for d in self.graph_data]
+        self.line1_cv.set_data(x1, y2)
+        self.line1_cv.set_label(f"{self.py_var.get().split(' ')[0]} vs {self.px_var.get().split(' ')[0]}")
+        self.ax_cv.set_xlabel(self.px_var.get().split(" ")[0])
+        self.ax_cv.set_ylabel(self.py_var.get().split(" ")[0])
+        self.ax_cv.legend(loc="upper right", fontsize=8)
+        self.ax_cv.relim()
+        self.ax_cv.autoscale_view()
+        self.canvas_cv.draw_idle()
+
     def clear_graph(self):
+        # Clears both tabs' plots, since they share the same underlying
+        # self.graph_data - "Clear Graph" on either tab resets the run for
+        # both.
         self.graph_data = []
         self.graph_start_time = time.time()
         if HAVE_MPL:
             self.line1.set_data([], [])
             self.line2.set_data([], [])
             self.canvas.draw_idle()
+            self.line1_cv.set_data([], [])
+            self.canvas_cv.draw_idle()
         self._log("Graph cleared.")
 
     def export_graph_csv(self):
@@ -859,6 +980,8 @@ class SolartronApp:
         self._log(f"Exported {len(self.graph_data)} points to {path}")
     
     def export_graph_png(self):
+        # This button only exists on the CV tab, so it saves the CV tab's
+        # figure (self.fig_cv) specifically.
         if not self.graph_data:
             messagebox.showinfo("No data", "No graph data captured yet.")
             return
@@ -866,7 +989,7 @@ class SolartronApp:
                                              filetypes=[("png files", "*.png")])
         if not path:
             return
-        self.fig.savefig(f'{path}.png')
+        self.fig_cv.savefig(path)
 
     
     def on_close(self):
@@ -876,6 +999,10 @@ class SolartronApp:
 
 
 def main():
+    # Standard Tkinter entry point. WM_DELETE_WINDOW (the window-close "X"
+    # button/Alt-F4) is rebound to app.on_close so the DVM poll thread is
+    # stopped and the GPIB connection is closed cleanly instead of just
+    # killing the process out from under a running background thread.
     root = tk.Tk()
     app = SolartronApp(root)
     root.protocol("WM_DELETE_WINDOW", app.on_close)
